@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -77,19 +79,48 @@ func newMessageListCmd() *cobra.Command {
 	return cmd
 }
 
+// readBlocksFile loads and validates a Block Kit JSON file ("-" reads stdin).
+// An empty path means no blocks.
+func readBlocksFile(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read blocks: %w", err)
+	}
+	return islack.NormalizeBlocks(data)
+}
+
+const blocksFileHelp = "Block Kit JSON file (- for stdin): a blocks array or an object with a \"blocks\" array; text becomes the notification fallback"
+
 func newMessageSendCmd() *cobra.Command {
-	var threadTS string
+	var threadTS, blocksFile string
 	cmd := &cobra.Command{
-		Use:   "send <channel-or-url> <text>",
+		Use:   "send <channel-or-url> [text]",
 		Short: "Post a message to a channel or thread",
-		Args:  cobra.MinimumNArgs(2),
+		Long:  "Post a message. Text is Markdown that Slack renders as rich_text; with --blocks-file the message is native Block Kit and text is the notification fallback.",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, channelID, err := resolveChannel(args[0])
+			blocks, err := readBlocksFile(blocksFile)
 			if err != nil {
 				return err
 			}
 			text := strings.Join(args[1:], " ")
-			resp, err := client.SendMessage(channelID, text, threadTS)
+			if text == "" && blocks == "" {
+				return fmt.Errorf("text is required unless --blocks-file is set")
+			}
+			client, channelID, err := resolveChannel(args[0])
+			if err != nil {
+				return err
+			}
+			resp, err := client.SendMessage(channelID, text, threadTS, blocks)
 			if err != nil {
 				return err
 			}
@@ -97,27 +128,38 @@ func newMessageSendCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&threadTS, "thread-ts", "", "Reply in thread")
+	cmd.Flags().StringVar(&blocksFile, "blocks-file", "", blocksFileHelp)
 	return cmd
 }
 
 func newMessageEditCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "edit <url-or-channel> <timestamp> <text>",
+	var blocksFile string
+	cmd := &cobra.Command{
+		Use:   "edit <url-or-channel> <timestamp> [text]",
 		Short: "Edit a message",
-		Args:  cobra.MinimumNArgs(3),
+		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, channelID, ts, err := resolveMessageTarget(args[:2])
+			blocks, err := readBlocksFile(blocksFile)
 			if err != nil {
 				return err
 			}
 			text := strings.Join(args[2:], " ")
-			resp, err := client.EditMessage(channelID, ts, text)
+			if text == "" && blocks == "" {
+				return fmt.Errorf("text is required unless --blocks-file is set")
+			}
+			client, channelID, ts, err := resolveMessageTarget(args[:2])
+			if err != nil {
+				return err
+			}
+			resp, err := client.EditMessage(channelID, ts, text, blocks)
 			if err != nil {
 				return err
 			}
 			return printJSON(resp)
 		},
 	}
+	cmd.Flags().StringVar(&blocksFile, "blocks-file", "", blocksFileHelp)
+	return cmd
 }
 
 func newMessageDeleteCmd() *cobra.Command {

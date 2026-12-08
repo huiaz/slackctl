@@ -203,8 +203,43 @@ func parseMessage(msg map[string]any, channelID string) *MessageSummary {
 	return summary
 }
 
-// SendMessage posts a message to a channel or thread.
-func (c *Client) SendMessage(channelID, text, threadTS string) (map[string]any, error) {
+// maxMessageBlocks is Slack's limit on blocks in one message.
+const maxMessageBlocks = 50
+
+// NormalizeBlocks accepts a Block Kit blocks array, or an object carrying a
+// "blocks" array (a Block Kit Builder payload or view template), and returns
+// the blocks array as compact JSON for chat.postMessage / chat.update.
+func NormalizeBlocks(raw []byte) (string, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", fmt.Errorf("blocks: invalid JSON: %w", err)
+	}
+	if obj, ok := v.(map[string]any); ok {
+		v = obj["blocks"]
+	}
+	blocks, ok := v.([]any)
+	if !ok {
+		return "", fmt.Errorf("blocks: expected a JSON array or an object with a \"blocks\" array")
+	}
+	if len(blocks) == 0 || len(blocks) > maxMessageBlocks {
+		return "", fmt.Errorf("blocks: need 1-%d blocks, got %d", maxMessageBlocks, len(blocks))
+	}
+	for i, b := range blocks {
+		if m, ok := b.(map[string]any); !ok || stringVal(m, "type") == "" {
+			return "", fmt.Errorf("blocks[%d]: missing \"type\"", i)
+		}
+	}
+	out, err := json.Marshal(blocks)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// SendMessage posts a message to a channel or thread. blocks is an optional
+// Block Kit JSON array (see NormalizeBlocks); text then serves as the
+// notification fallback.
+func (c *Client) SendMessage(channelID, text, threadTS, blocks string) (map[string]any, error) {
 	params := map[string]string{
 		"channel": channelID,
 		"text":    text,
@@ -212,16 +247,23 @@ func (c *Client) SendMessage(channelID, text, threadTS string) (map[string]any, 
 	if threadTS != "" {
 		params["thread_ts"] = threadTS
 	}
+	if blocks != "" {
+		params["blocks"] = blocks
+	}
 	return c.API("chat.postMessage", params)
 }
 
-// EditMessage updates a message's text.
-func (c *Client) EditMessage(channelID, ts, text string) (map[string]any, error) {
-	return c.API("chat.update", map[string]string{
+// EditMessage updates a message's text and, when blocks is non-empty, its blocks.
+func (c *Client) EditMessage(channelID, ts, text, blocks string) (map[string]any, error) {
+	params := map[string]string{
 		"channel": channelID,
 		"ts":      ts,
 		"text":    text,
-	})
+	}
+	if blocks != "" {
+		params["blocks"] = blocks
+	}
+	return c.API("chat.update", params)
 }
 
 // DeleteMessage removes a message.
